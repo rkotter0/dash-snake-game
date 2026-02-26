@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dash Snake</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; background: #0b0f17; color: #e8eefc; }
+    .wrap { max-width: 900px; margin: 0 auto; padding: 18px; }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .row { display: grid; grid-template-columns: 1fr 280px; gap: 14px; align-items: start; }
+    canvas { background: #07101f; border: 1px solid #1f2b46; border-radius: 12px; width: 100%; height: auto; }
+    .panel { background: #0f1628; border: 1px solid #1f2b46; border-radius: 12px; padding: 12px; }
+    .stat { display: flex; justify-content: space-between; margin: 8px 0; }
+    .hint { font-size: 13px; line-height: 1.35; opacity: 0.92; }
+    .btn { width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid #2a3a60; background: #111c35; color: #e8eefc; cursor: pointer; }
+    .btn:hover { filter: brightness(1.08); }
+    .tag { display: inline-block; padding: 3px 8px; border-radius: 999px; background: #17264a; border: 1px solid #2a3a60; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Dash Snake <span class="tag">unique feature: dash + moving hazard</span></h1>
+    <div class="row">
+      <canvas id="game" width="640" height="640"></canvas>
+      <div class="panel">
+        <div class="stat"><span>Score</span><strong id="score">0</strong></div>
+        <div class="stat"><span>Best</span><strong id="best">0</strong></div>
+        <div class="stat"><span>Dash</span><strong id="dash">Ready</strong></div>
+        <div class="hint">
+          <p><strong>How to play</strong></p>
+          <ul>
+            <li>Move: Arrow keys or WASD</li>
+            <li>Dash: Space (short burst, cooldown)</li>
+            <li>Eat food to grow</li>
+            <li>Avoid walls, your body, and the moving hazard</li>
+          </ul>
+          <p>If you crash, press <strong>R</strong> to restart.</p>
+        </div>
+        <button class="btn" id="restart">Restart (R)</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const dashEl = document.getElementById("dash");
+    const restartBtn = document.getElementById("restart");
+
+    const GRID = 24;
+    const CELL = canvas.width / GRID;
+
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+    const eq = (a, b) => a.x === b.x && a.y === b.y;
+
+    function randCell() {
+      return { x: Math.floor(Math.random() * GRID), y: Math.floor(Math.random() * GRID) };
+    }
+
+    function loadBest() {
+      const v = Number(localStorage.getItem("dash_snake_best") || "0");
+      return Number.isFinite(v) ? v : 0;
+    }
+
+    function saveBest(v) {
+      localStorage.setItem("dash_snake_best", String(v));
+    }
+
+    let best = loadBest();
+    bestEl.textContent = best;
+
+    const state = {
+      running: true,
+      over: false,
+      score: 0,
+
+      dir: { x: 1, y: 0 },
+      nextDir: { x: 1, y: 0 },
+
+      snake: [],
+      grow: 0,
+
+      food: randCell(),
+
+      hazard: { pos: randCell(), vel: { x: 1, y: 0 } },
+
+      tickMs: 110,
+      lastTick: 0,
+
+      dashReadyAt: 0,
+      dashCooldownMs: 1400,
+      dashSteps: 4,
+      dashUsedThisTick: false
+    };
+
+    function reset() {
+      state.running = true;
+      state.over = false;
+      state.score = 0;
+      state.dir = { x: 1, y: 0 };
+      state.nextDir = { x: 1, y: 0 };
+      state.grow = 0;
+      state.tickMs = 110;
+      state.lastTick = 0;
+      state.dashReadyAt = 0;
+      state.dashUsedThisTick = false;
+
+      const start = { x: Math.floor(GRID / 2), y: Math.floor(GRID / 2) };
+      state.snake = [
+        { x: start.x - 1, y: start.y },
+        { x: start.x, y: start.y },
+        { x: start.x + 1, y: start.y }
+      ];
+
+      state.hazard.pos = randSafeCell();
+      state.hazard.vel = { x: Math.random() < 0.5 ? 1 : 0, y: Math.random() < 0.5 ? 1 : 0 };
+      if (state.hazard.vel.x === 0 && state.hazard.vel.y === 0) state.hazard.vel.x = 1;
+
+      state.food = randSafeCell();
+      scoreEl.textContent = "0";
+    }
+
+    function randSafeCell() {
+      let c = randCell();
+      let tries = 0;
+      while (
+        (state.snake && state.snake.some(s => eq(s, c))) ||
+        (state.hazard && eq(state.hazard.pos, c)) ||
+        eq(state.food, c)
+      ) {
+        c = randCell();
+        tries += 1;
+        if (tries > 500) break;
+      }
+      return c;
+    }
+
+    function setDirection(dx, dy) {
+      const nd = { x: dx, y: dy };
+      // prevent instant reverse
+      if (state.dir.x === -nd.x && state.dir.y === -nd.y) return;
+      state.nextDir = nd;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      const k = e.key.toLowerCase();
+      if (k === "arrowup" || k === "w") setDirection(0, -1);
+      if (k === "arrowdown" || k === "s") setDirection(0, 1);
+      if (k === "arrowleft" || k === "a") setDirection(-1, 0);
+      if (k === "arrowright" || k === "d") setDirection(1, 0);
+
+      if (k === " " || e.code === "Space") {
+        e.preventDefault();
+        tryDash();
+      }
+
+      if (k === "r") reset();
+    });
+
+    restartBtn.addEventListener("click", reset);
+
+    function tryDash() {
+      if (state.over) return;
+      const now = performance.now();
+      if (now < state.dashReadyAt) return;
+
+      state.dashReadyAt = now + state.dashCooldownMs;
+      state.dashUsedThisTick = true;
+
+      for (let i = 0; i < state.dashSteps; i++) {
+        stepSnake(true);
+        if (state.over) break;
+      }
+    }
+
+    function endGame() {
+      state.over = true;
+      state.running = false;
+      if (state.score > best) {
+        best = state.score;
+        bestEl.textContent = String(best);
+        saveBest(best);
+      }
+    }
+
+    function stepSnake(fromDash) {
+      state.dir = state.nextDir;
+
+      const head = state.snake[state.snake.length - 1];
+      const next = { x: head.x + state.dir.x, y: head.y + state.dir.y };
+
+      // wall collision
+      if (next.x < 0 || next.x >= GRID || next.y < 0 || next.y >= GRID) {
+        endGame();
+        return;
+      }
+
+      // self collision (allow moving into tail if it will move away this step)
+      const tail = state.snake[0];
+      const body = state.snake.slice(0, state.snake.length - 1);
+      const hitsBody = body.some(p => eq(p, next));
+      if (hitsBody) {
+        endGame();
+        return;
+      }
+
+      // hazard collision
+      if (eq(next, state.hazard.pos)) {
+        endGame();
+        return;
+      }
+
+      state.snake.push(next);
+
+      if (eq(next, state.food)) {
+        state.score += 1;
+        scoreEl.textContent = String(state.score);
+
+        // speed up slowly as you score
+        state.tickMs = clamp(110 - state.score * 1.5, 70, 110);
+
+        state.grow += 2;
+        state.food = randSafeCell();
+      }
+
+      if (state.grow > 0) {
+        state.grow -= 1;
+      } else {
+        state.snake.shift();
+      }
+
+      // after snake moves, hazard moves on normal ticks only (not each dash sub step)
+      if (!fromDash) stepHazard();
+    }
+
+    function stepHazard() {
+      // hazard bounces around, changes direction sometimes
+      if (Math.random() < 0.12) {
+        const options = [
+          { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }
+        ];
+        state.hazard.vel = options[Math.floor(Math.random() * options.length)];
+      }
+
+      const h = state.hazard.pos;
+      const v = state.hazard.vel;
+      let nx = h.x + v.x;
+      let ny = h.y + v.y;
+
+      if (nx < 0 || nx >= GRID) { v.x *= -1; nx = h.x + v.x; }
+      if (ny < 0 || ny >= GRID) { v.y *= -1; ny = h.y + v.y; }
+
+      const next = { x: nx, y: ny };
+
+      // avoid sitting on food too long: if it hits food, push food somewhere else
+      if (eq(next, state.food)) {
+        state.food = randSafeCell();
+      }
+
+      state.hazard.pos = next;
+
+      // if hazard moves into snake head, game over
+      const head = state.snake[state.snake.length - 1];
+      if (eq(state.hazard.pos, head)) endGame();
+    }
+
+    function drawCell(x, y, fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+    }
+
+    function drawGrid() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // subtle grid
+      ctx.globalAlpha = 0.16;
+      ctx.strokeStyle = "#2a3a60";
+      ctx.lineWidth = 1;
+      for (let i = 1; i < GRID; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * CELL, 0);
+        ctx.lineTo(i * CELL, canvas.height);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, i * CELL);
+        ctx.lineTo(canvas.width, i * CELL);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function draw() {
+      drawGrid();
+
+      // food
+      drawCell(state.food.x, state.food.y, "#39d98a");
+
+      // hazard
+      drawCell(state.hazard.pos.x, state.hazard.pos.y, "#ff4d6d");
+
+      // snake
+      for (let i = 0; i < state.snake.length; i++) {
+        const p = state.snake[i];
+        const isHead = i === state.snake.length - 1;
+        drawCell(p.x, p.y, isHead ? "#7aa2ff" : "#2d5bff");
+      }
+
+      // overlay
+      if (state.over) {
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#e8eefc";
+        ctx.textAlign = "center";
+        ctx.font = "bold 34px system-ui";
+        ctx.fillText("Game Over", canvas.width / 2, canvas.height / 2 - 10);
+        ctx.font = "16px system-ui";
+        ctx.fillText("Press R to restart", canvas.width / 2, canvas.height / 2 + 22);
+      }
+
+      // dash UI
+      const now = performance.now();
+      if (now >= state.dashReadyAt) dashEl.textContent = "Ready";
+      else dashEl.textContent = Math.ceil((state.dashReadyAt - now) / 100) / 10 + "s";
+    }
+
+    function loop(ts) {
+      if (!state.over) {
+        if (ts - state.lastTick >= state.tickMs) {
+          state.lastTick = ts;
+          state.dashUsedThisTick = false;
+          stepSnake(false);
+        }
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    reset();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
